@@ -467,25 +467,18 @@ def lookup_meter(
 with st.sidebar:
     st.header("Configuration")
 
-    st.text_input(
-        "WiseWatt API URL",
-        value=API_URL,
-        disabled=True,
+    st.success("Connected to WiseWatt production environment.")
+
+    if not SECRET_API_KEY:
+    st.error(
+        "WISEWATT_API_KEY is missing from Streamlit secrets."
     )
+    st.stop()
 
-    if SECRET_API_KEY:
-        st.success("API key loaded from Streamlit secrets.")
-        api_key = SECRET_API_KEY
-    else:
-        st.warning(
-            "WISEWATT_API_KEY was not found in Streamlit secrets."
-        )
-        api_key = st.text_input(
-            "Temporary API key",
-            type="password",
-            help="Used only for the current Streamlit session.",
-        ).strip()
-
+    st.success("WiseWatt credentials loaded securely.")
+    api_key = SECRET_API_KEY
+    
+     
     request_delay = st.number_input(
         "Delay between API requests (seconds)",
         min_value=0.0,

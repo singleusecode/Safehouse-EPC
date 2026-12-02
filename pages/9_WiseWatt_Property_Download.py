@@ -36,6 +36,15 @@ def api_call(method, endpoint, **kwargs):
         **kwargs
     )
 
+    if not response.ok:
+        st.error(f"HTTP Status: {response.status_code}")
+
+        try:
+            st.json(response.json())
+        except ValueError:
+            st.code(response.text)
+
+     
     response.raise_for_status()
     data = response.json()
 
@@ -193,7 +202,42 @@ def download_property(house_number, postcode):
         datetime.now(timezone.utc)
     ).normalize()
 
-    start_date = end_date - pd.DateOffset(months=MONTHS)
+    requested_start = end_date - pd.DateOffset(months=MONTHS)
+
+    # Never request history before the recorded move-in date.
+    raw_move_in = details.get("moveInDate")
+    if not isinstance(raw_move_in, str) or not raw_move_in.strip():
+        raise ValueError("Consent has no moveInDate; download stopped.")
+
+    try:
+        move_in_date = pd.to_datetime(raw_move_in, utc=True, errors="raise")
+        if pd.isna(move_in_date):
+            raise ValueError("Missing date")
+    except (ValueError, TypeError, OverflowError) as exc:
+        raise ValueError("Invalid moveInDate in consent record.") from exc
+
+    # start_date = max(requested_start, move_in_date)
+    consent_start_date = pd.to_datetime(
+    record["startDate"], utc=True
+    )
+
+    start_date = max(
+        requested_start,
+        move_in_date,
+        consent_start_date
+    )
+    
+    
+    st.write(f"Recorded move-in date: {move_in_date.isoformat()}")
+    st.write(f"Consent start date: {record.get('startDate') or 'Not supplied'}")
+    st.write(f"Requested historical start: {requested_start.date()}")
+    st.write(f"Adjusted download period (UTC): {start_date.isoformat()} to {end_date.isoformat()}")
+
+    if start_date >= end_date:
+        raise ValueError(
+            "No eligible historical period before today's UTC midnight. "
+            "No history request was sent."
+        )
 
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 

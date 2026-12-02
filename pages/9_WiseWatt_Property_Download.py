@@ -181,10 +181,26 @@ def download_property(house_number, postcode):
         f"/consent/{consent_key}"
     )
 
+    # Display information returned by WiseWatt
+    st.subheader("Consent information")
+
+    st.json({
+        "address": record.get("address"),
+        "postcode": record.get("postcode"),
+        "consentStatus": details.get("consentStatus"),
+        "consentStartDate": record.get("startDate"),
+        "consentExpiry": record.get("consentExpiry"),
+        "moveInDate": details.get("moveInDate"),
+        "electricityMeterPresent": details.get(
+            "electricityMeterPresent"
+        ),
+        "gasMeterPresent": details.get(
+            "gasMeterPresent"
+        )
+    })
+
     if details.get("consentStatus", "").lower() != "active":
         raise ValueError("Consent is not active.")
-
-    st.success(f"Property found: {record['address']}")
 
     fuels = []
 
@@ -197,47 +213,32 @@ def download_property(house_number, postcode):
     if not fuels:
         raise ValueError("No available meters.")
 
-    # Automatically calculate dates at runtime
+    move_in_date = pd.to_datetime(
+        details["moveInDate"], utc=True
+    )
+
+    consent_start_date = pd.to_datetime(
+        record["startDate"], utc=True
+    )
+
+    if pd.isna(move_in_date) or pd.isna(consent_start_date):
+        raise ValueError("Missing consent or move-in date.")
+
     end_date = pd.Timestamp(
         datetime.now(timezone.utc)
     ).normalize()
 
-    requested_start = end_date - pd.DateOffset(months=MONTHS)
-
-    # Never request history before the recorded move-in date.
-    raw_move_in = details.get("moveInDate")
-    if not isinstance(raw_move_in, str) or not raw_move_in.strip():
-        raise ValueError("Consent has no moveInDate; download stopped.")
-
-    try:
-        move_in_date = pd.to_datetime(raw_move_in, utc=True, errors="raise")
-        if pd.isna(move_in_date):
-            raise ValueError("Missing date")
-    except (ValueError, TypeError, OverflowError) as exc:
-        raise ValueError("Invalid moveInDate in consent record.") from exc
-
-    # start_date = max(requested_start, move_in_date)
-    consent_start_date = pd.to_datetime(
-    record["startDate"], utc=True
-    )
-
-    start_date = max(
-        requested_start,
+    earliest_date = max(
         move_in_date,
-        consent_start_date
+        consent_start_date - pd.DateOffset(months=12),
+        end_date - pd.DateOffset(months=12)
     )
-    
-    
-    st.write(f"Recorded move-in date: {move_in_date.isoformat()}")
-    st.write(f"Consent start date: {record.get('startDate') or 'Not supplied'}")
-    st.write(f"Requested historical start: {requested_start.date()}")
-    st.write(f"Adjusted download period (UTC): {start_date.isoformat()} to {end_date.isoformat()}")
 
-    if start_date >= end_date:
-        raise ValueError(
-            "No eligible historical period before today's UTC midnight. "
-            "No history request was sent."
-        )
+    if earliest_date >= end_date:
+        raise ValueError("No valid historical date range.")
+
+    st.write(f"Latest date: {end_date}")
+    st.write(f"Earliest requested date: {earliest_date}")
 
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -247,47 +248,106 @@ def download_property(house_number, postcode):
         + postcode.replace(" ", "").upper()
     )
 
+    results = []
+
     for fuel in fuels:
 
-        cursor = start_date
+        st.subheader(f"{fuel.capitalize()} download")
+
+        cursor = end_date
         rows = []
+        successful_batches = 0
+        earliest_downloaded = None
+        error = None
 
         filename = OUTPUT_DIR / (
             f"{property_name}_{fuel}.csv"
         )
 
-        while cursor < end_date:
+        while cursor > earliest_date:
 
-            finish = min(
-                cursor + pd.DateOffset(months=1),
-                end_date
+            start = max(
+                cursor - pd.DateOffset(months=1),
+                earliest_date
             )
-
+            
+            # Do not allow a single request to cross
+            # the consent start date.
+            if start < consent_start_date < cursor:
+                start = consent_start_date
+            
+            
+            
             st.write(
                 f"Downloading {fuel}: "
-                f"{cursor.date()} to {finish.date()}"
+                f"{start.date()} to {cursor.date()}"
             )
 
-            batch = download_month(
-                consent_key,
-                fuel,
-                cursor,
-                finish
-            )
+            try:
+                batch = download_month(
+                    consent_key,
+                    fuel,
+                    start,
+                    cursor
+                )
 
-            rows.extend(batch)
+                if batch:
+                    rows = batch + rows
 
-            # Save after every successful monthly batch
-            pd.DataFrame(rows).drop_duplicates().to_csv(
-                filename,
-                index=False
-            )
+                    df = pd.DataFrame(rows).drop_duplicates()
 
-            cursor = finish
+                    df.to_csv(filename, index=False)
 
-        st.success(
-            f"Saved {fuel}: {filename}"
-        )
+                    earliest_downloaded = start
+                    successful_batches += 1
+
+                    st.success(
+                        f"Saved {fuel}: "
+                        f"{len(df):,} total readings"
+                    )
+
+                else:
+                    st.warning("No readings returned.")
+
+                cursor = start
+
+            except Exception as e:
+
+                error = str(e)
+
+                st.error(
+                    f"Stopped {fuel} download: "
+                    f"{start.date()} to {cursor.date()}"
+                )
+
+                st.error(error)
+
+                break
+
+        results.append({
+            "Fuel": fuel,
+            "Successful batches": successful_batches,
+            "Readings": len(
+                pd.DataFrame(rows).drop_duplicates()
+            ),
+            "Earliest successful batch": (
+                str(earliest_downloaded.date())
+                if earliest_downloaded is not None
+                else "None"
+            ),
+            "Status": (
+                "Partial" if error and successful_batches
+                else "Failed" if error
+                else "Completed" if successful_batches
+                else "No data"
+            ),
+            "Error": error or ""
+        })
+
+    st.subheader("Download summary")
+    st.dataframe(pd.DataFrame(results))
+
+    return results
 
 
 # Streamlit interface
